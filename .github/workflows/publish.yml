@@ -1,0 +1,77 @@
+name: Build and verify notebook sync
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, .dockerignore, .github/workflows/publish.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+env:
+  IMAGE: ghcr.io/dennysubke/notebook-sync-umbrel
+concurrency:
+  group: publish-notebook-sync
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build from the pinned source with the upstream lockfile
+        run: |
+          tag="$IMAGE:build-$GITHUB_SHA-${{ matrix.arch }}"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          docker build --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$tag" .
+          test "$(docker image inspect -f '{{.Architecture}}' "$tag")" = "${{ matrix.arch }}"
+      - name: Verify the service without privileges or a published port
+        run: |
+          docker run -d --name notebook --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            -v /data "$TAG"
+          trap 'docker rm -fv notebook' EXIT
+          for i in {1..30}; do
+            if docker exec notebook wget -qO- http://127.0.0.1:8787/api/v1/health > health.json; then break; fi
+            sleep 1
+          done
+          jq -e '.version == "0.16.0" and .protocol_version == 15 and .registration_open == false' health.json
+          docker exec notebook test -s /data/papercraft.redb
+          docker exec notebook test -s /data/server_meta.json
+          test "$(docker exec notebook id -u)" = 1000
+          docker restart notebook
+          for i in {1..15}; do
+            if docker exec notebook wget -qO- http://127.0.0.1:8787/api/v1/health > restarted.json; then break; fi
+            sleep 1
+          done
+          jq -e '.version == "0.16.0" and .protocol_version == 15' restarted.json
+      - name: Publish the tested architecture
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG"
+          docker logout ghcr.io
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Assemble and verify the multi-platform manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:0.16.0" \
+            "$IMAGE:build-$GITHUB_SHA-amd64" "$IMAGE:build-$GITHUB_SHA-arm64"
+          docker buildx imagetools inspect "$IMAGE:0.16.0"
+          docker buildx imagetools inspect --raw "$IMAGE:0.16.0" | \
+            jq -e '([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64","linux/arm64"]'
+          docker logout ghcr.io
