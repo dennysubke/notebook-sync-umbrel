@@ -42,7 +42,7 @@ jobs:
             if docker exec notebook wget -qO- http://127.0.0.1:8787/api/v1/health > health.json; then break; fi
             sleep 1
           done
-          jq -e '.version == "0.16.0" and .protocol_version == 15 and .registration_open == false' health.json
+          jq -e '.version == "0.16.2" and .protocol_version == 15 and .registration_open == false' health.json
           docker exec notebook test -s /data/papercraft.redb
           docker exec notebook test -s /data/server_meta.json
           test "$(docker exec notebook id -u)" = 1000
@@ -51,7 +51,7 @@ jobs:
             if docker exec notebook wget -qO- http://127.0.0.1:8787/api/v1/health > restarted.json; then break; fi
             sleep 1
           done
-          jq -e '.version == "0.16.0" and .protocol_version == 15' restarted.json
+          jq -e '.version == "0.16.2" and .protocol_version == 15' restarted.json
       - name: Publish the tested architecture
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -69,9 +69,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx imagetools create -t "$IMAGE:0.16.0" \
+          docker buildx imagetools create -t "$IMAGE:0.16.2" \
             "$IMAGE:build-$GITHUB_SHA-amd64" "$IMAGE:build-$GITHUB_SHA-arm64"
-          docker buildx imagetools inspect "$IMAGE:0.16.0"
-          docker buildx imagetools inspect --raw "$IMAGE:0.16.0" | \
+          docker buildx imagetools inspect "$IMAGE:0.16.2"
+          docker buildx imagetools inspect --raw "$IMAGE:0.16.2" | \
             jq -e '([.manifests[].platform | .os + "/" + .architecture] | sort) == ["linux/amd64","linux/arm64"]'
           docker logout ghcr.io
